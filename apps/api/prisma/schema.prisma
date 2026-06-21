@@ -11,3 +11,112 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+  users     User[]
+  projects  Project[]
+}
+
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String   
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id])
+  createdAt DateTime @default(now())
+}
+
+model Project {
+  id        String   @id @default(cuid())
+  name      String
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id])
+  apiKeys   ApiKey[]
+  endpoints Endpoint[]
+  events    Event[]
+  createdAt DateTime @default(now())
+  @@index([orgId])
+}
+
+model ApiKey {
+  id         String   @id @default(cuid())
+  projectId  String
+  project    Project  @relation(fields: [projectId], references: [id])
+  keyPrefix  String   // first 8 chars for display, e.g. "whk_a1b2"
+  keyHash    String   // bcrypt or sha256 of full key
+  name       String
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime @default(now())
+  @@index([projectId])
+  @@index([keyPrefix])
+}
+
+model Endpoint {
+  id              String   @id @default(cuid())
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id])
+  url             String
+  description     String?
+  secret          String   // for HMAC signing of outbound webhooks
+  eventTypes      String[] // e.g. ["order.created", "user.*"]
+  enabled         Boolean  @default(true)
+  rateLimit       Int      @default(100) // per minute
+  createdAt       DateTime @default(now())
+  attempts        DeliveryAttempt[]
+  circuitState    CircuitState @default(CLOSED)
+  circuitOpenedAt DateTime?
+  @@index([projectId])
+}
+
+enum CircuitState {
+  CLOSED
+  OPEN
+  HALF_OPEN
+}
+
+model Event {
+  id             String   @id @default(cuid())
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id])
+  eventType      String
+  payload        Json
+  idempotencyKey String?
+  receivedAt     DateTime @default(now())
+  attempts       DeliveryAttempt[]
+  @@unique([projectId, idempotencyKey])
+  @@index([projectId, receivedAt])
+}
+
+
+model DeliveryAttempt {
+  id              String   @id @default(cuid())
+  eventId         String
+  event           Event    @relation(fields: [eventId], references: [id])
+  endpointId      String
+  endpoint        Endpoint @relation(fields: [endpointId], references: [id])
+  attemptNumber   Int
+  status          DeliveryStatus
+  statusCode      Int?
+  responseBody    String?
+  responseHeaders Json?
+  errorMessage    String?
+  durationMs      Int?
+  attemptedAt     DateTime @default(now())
+  nextRetryAt     DateTime?
+  @@index([eventId])
+  @@index([endpointId, attemptedAt])
+}
+
+
+enum DeliveryStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  RETRYING
+  DEAD_LETTERED
+}

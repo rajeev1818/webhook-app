@@ -3,6 +3,7 @@ import { Job } from 'bullmq';
 import axios from 'axios';
 import { DeliveryJob } from '../types.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { signPayload } from '../utils/signPayload.js';
 
 const RESPONSE_BODY_CAP = 10 * 1024; // ~10KB
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -46,12 +47,15 @@ export class DeliveryService extends WorkerHost {
     const startTime = Date.now();
 
     try {
-      const response = await axios.post(endpoint.url, event.payload, {
+      const rawBody = JSON.stringify(event.payload ?? '');
+      const timestamp = Math.floor(startTime / 1000).toString();
+      const hmac = signPayload(endpoint.secret, timestamp, rawBody);
+      const response = await axios.post(endpoint.url, rawBody, {
         headers: {
           'Content-Type': 'application/json',
           'X-Webhook-Id': eventId,
-          'X-Webhook-Timestamp': Math.floor(startTime / 1000).toString(),
-          // 'X-Webhook-Signature': <hmac>  // Phase 6
+          'X-Webhook-Timestamp': timestamp,
+          'X-Webhook-Signature': `v1=${hmac}`,
         },
         timeout: REQUEST_TIMEOUT_MS,
         // Never throw on HTTP status — we branch on it ourselves below.

@@ -3,6 +3,7 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -25,5 +26,15 @@ export class EventsController {
     @CurrentProject() project: { id: string },
   ) {
     return this.eventService.createEvent(project.id, body);
+  }
+
+  @Post('attempts/:id/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(ApiKeyGuard)
+  retryAttempt(
+    @Param('id') id: string,
+    @CurrentProject() project: { id: string },
+  ) {
+    return this.eventService.retryAttempt(project.id, id);
   }
 }

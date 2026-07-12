@@ -6,6 +6,8 @@ import { AuthModule } from './auth/auth.module.js';
 import { ApiKeysModule } from './api-keys/api-keys.module.js';
 import { ProjectsModule } from './projects/projects.module.js';
 import { EventsModule } from './events/events.module.js';
+import { BullModule } from '@nestjs/bullmq';
+import { DeliveryModule } from './delivery/delivery.module.js';
 
 @Module({
   imports: [
@@ -14,6 +16,13 @@ import { EventsModule } from './events/events.module.js';
     ApiKeysModule,
     ProjectsModule,
     EventsModule,
+    DeliveryModule,
+    BullModule.forRoot({
+      connection: {
+        host: 'localhost',
+        port: 6379,
+      },
+    }),
   ],
   controllers: [AppController],
   providers: [AppService],

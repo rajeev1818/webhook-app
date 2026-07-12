@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateEventDTO } from './dto/create-event.dto.js';
 import { QueueService } from './queue.service.js';
@@ -45,7 +45,7 @@ export class EventsService {
         );
       });
 
-      this.queueService.enqueueDelivery(eventMatchedEndpoints);
+      await this.queueService.enqueueDelivery(event.id, eventMatchedEndpoints);
 
       return event;
     } catch (error) {
@@ -63,5 +63,24 @@ export class EventsService {
       }
       throw error;
     }
+  }
+
+  async retryAttempt(projectId: string, attemptId: string) {
+    const attempt = await this.prisma.deliveryAttempt.findUnique({
+      where: { id: attemptId },
+      include: { event: { select: { projectId: true } } },
+    });
+
+    if (!attempt || attempt.event.projectId !== projectId) {
+      throw new NotFoundException('Delivery attempt not found');
+    }
+
+    // Fresh delivery: brand-new job, attemptNumber resets to 1.
+    const job = await this.queueService.enqueueOne(
+      attempt.eventId,
+      attempt.endpointId,
+    );
+
+    return { jobId: job.id };
   }
 }

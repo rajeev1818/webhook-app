@@ -8,6 +8,7 @@ import { ProjectsModule } from './projects/projects.module.js';
 import { EventsModule } from './events/events.module.js';
 import { BullModule } from '@nestjs/bullmq';
 import { DeliveryModule } from './delivery/delivery.module.js';
+import { RedisModule } from './redis/redis.module.js';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { DeliveryModule } from './delivery/delivery.module.js';
     ProjectsModule,
     EventsModule,
     DeliveryModule,
+    RedisModule,
     BullModule.forRoot({
       connection: {
         host: 'localhost',

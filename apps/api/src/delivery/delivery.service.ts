@@ -1,20 +1,28 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
 import axios from 'axios';
+import { Endpoint, Event } from 'generated/prisma/client.js';
 import { DeliveryJob } from '../types.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
 import { signPayload } from '../utils/signPayload.js';
 
 const RESPONSE_BODY_CAP = 10 * 1024; // ~10KB
 const REQUEST_TIMEOUT_MS = 30_000;
 
+const INFLIGHT_TTL_S = 60;
+const RATE_LIMIT_DELAY_MS = 1000;
+
 @Processor('delivery')
 export class DeliveryService extends WorkerHost {
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redisService: RedisService,
+  ) {
     super();
   }
 
-  async process(job: Job<DeliveryJob>): Promise<void> {
+  async process(job: Job<DeliveryJob>, token?: string): Promise<void> {
     const { endpointId, eventId } = job.data;
     const jobAttempts = job.attemptsMade + 1;
 
@@ -34,6 +42,35 @@ export class DeliveryService extends WorkerHost {
       console.log(`Endpoint ${endpointId} disabled, skipping job ${job.id}`);
       return;
     }
+
+    // Outbound concurrency cap: don't hammer a customer's endpoint with more
+    // value atomically, so we compare that — never a separate GET.
+    const inflightKey = `endpoint:${endpointId}:inflight`;
+    const inflight = await this.redisService.client.incr(inflightKey);
+    await this.redisService.client.expire(inflightKey, INFLIGHT_TTL_S);
+
+    if (inflight > endpoint.rateLimit) {
+      // Over the cap: release the slot we just claimed, defer the job
+      await this.redisService.client.decr(inflightKey);
+      await job.moveToDelayed(Date.now() + RATE_LIMIT_DELAY_MS, token);
+      throw new DelayedError();
+    }
+
+    try {
+      await this.deliver(event, endpoint, jobAttempts);
+    } finally {
+      // Always release the slot — success, failure, or retryable throw.
+      await this.redisService.client.decr(inflightKey);
+    }
+  }
+
+  private async deliver(
+    event: Event,
+    endpoint: Endpoint,
+    jobAttempts: number,
+  ): Promise<void> {
+    const { id: eventId } = event;
+    const { id: endpointId } = endpoint;
 
     const attempt = await this.prisma.deliveryAttempt.create({
       data: {

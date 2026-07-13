@@ -13,6 +13,7 @@ import { EventsService } from './events.service.js';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { createEventSchema } from './dto/create-event.dto.js';
 import type { CreateEventDTO } from './dto/create-event.dto.js';
+import { RateLimitGuard } from '../auth/guards/redis-ratelimit-guard.js';
 
 @Controller('events')
 export class EventsController {
@@ -20,7 +21,7 @@ export class EventsController {
 
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
-  @UseGuards(ApiKeyGuard)
+  @UseGuards(ApiKeyGuard, RateLimitGuard)
   createEvents(
     @Body(new ZodValidationPipe(createEventSchema)) body: CreateEventDTO,
     @CurrentProject() project: { id: string },
@@ -30,7 +31,7 @@ export class EventsController {
 
   @Post('attempts/:id/retry')
   @HttpCode(HttpStatus.ACCEPTED)
-  @UseGuards(ApiKeyGuard)
+  @UseGuards(ApiKeyGuard, RateLimitGuard)
   retryAttempt(
     @Param('id') id: string,
     @CurrentProject() project: { id: string },

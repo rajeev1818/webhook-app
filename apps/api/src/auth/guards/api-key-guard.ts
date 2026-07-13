@@ -37,6 +37,7 @@ export class ApiKeyGuard implements CanActivate {
       throw new UnauthorizedException('Invalid Api key');
     }
     request.project = project.project;
+    request.apiKeyId = project.id;
     this.prisma.apiKey.update({
       where: { id: project.id },
       data: { lastUsedAt: new Date() },

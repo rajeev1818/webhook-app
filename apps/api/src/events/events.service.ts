@@ -1,13 +1,27 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateEventDTO } from './dto/create-event.dto.js';
 import { QueueService } from './queue.service.js';
+import { RedisService } from '../redis/redis.service.js';
+
+const IDEM_TTL_SECONDS = 24 * 60 * 60;
+
+interface IdempotencyCache {
+  payloadHash: string;
+  response: object;
+}
 
 @Injectable()
 export class EventsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly queueService: QueueService,
+    private readonly redis: RedisService,
   ) {}
 
   private matchPattern(pattern: string, eventType: string) {
@@ -21,45 +35,82 @@ export class EventsService {
     );
     return regex.test(eventType);
   }
-  async createEvent(projectId: string, dto: CreateEventDTO) {
+
+  async createEvent(
+    projectId: string,
+    dto: CreateEventDTO,
+  ): Promise<{ data: object; replayed: boolean }> {
+    const key = dto.idempotencyKey;
+
+    if (key) {
+      const redisKey = `idem:${projectId}:${key}`;
+      const cached = await this.redis.client.get(redisKey);
+
+      if (cached) {
+        const parsed: IdempotencyCache = JSON.parse(cached) as IdempotencyCache;
+        const incomingHash = createHash('sha256')
+          .update(JSON.stringify(dto.payload))
+          .digest('hex');
+
+        if (parsed.payloadHash !== incomingHash) {
+          throw new ConflictException(
+            'Idempotency key reused with a different payload',
+          );
+        }
+
+        return { data: parsed.response, replayed: true };
+      }
+    }
+
     try {
       const event = await this.prisma.event.create({
         data: {
           projectId,
           eventType: dto.eventType,
           payload: dto.payload,
-          idempotencyKey: dto.idempotencyKey ?? undefined,
+          idempotencyKey: key ?? undefined,
         },
       });
 
       const enabledEndpoints = await this.prisma.endpoint.findMany({
-        where: {
-          projectId,
-          enabled: true,
-        },
+        where: { projectId, enabled: true },
       });
 
-      const eventMatchedEndpoints = enabledEndpoints.filter((each) => {
-        return each.eventTypes.some((pattern) =>
+      const eventMatchedEndpoints = enabledEndpoints.filter((each) =>
+        each.eventTypes.some((pattern) =>
           this.matchPattern(pattern, dto.eventType),
-        );
-      });
+        ),
+      );
 
       await this.queueService.enqueueDelivery(event.id, eventMatchedEndpoints);
 
-      return event;
+      if (key) {
+        const redisKey = `idem:${projectId}:${key}`;
+        const payloadHash = createHash('sha256')
+          .update(JSON.stringify(dto.payload))
+          .digest('hex');
+        const cacheValue: IdempotencyCache = { payloadHash, response: event };
+        await this.redis.client.set(
+          redisKey,
+          JSON.stringify(cacheValue),
+          'EX',
+          IDEM_TTL_SECONDS,
+        );
+      }
+
+      return { data: event, replayed: false };
     } catch (error) {
+      // Fallback for the rare race where two simultaneous requests both miss
+      // the Redis cache and hit the DB unique constraint at the same moment.
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
       if (error.code === 'P2002') {
-        if (!dto.idempotencyKey) throw error;
-        return await this.prisma.event.findUnique({
+        if (!key) throw error;
+        const existing = await this.prisma.event.findUnique({
           where: {
-            projectId_idempotencyKey: {
-              projectId,
-              idempotencyKey: dto.idempotencyKey,
-            },
+            projectId_idempotencyKey: { projectId, idempotencyKey: key },
           },
         });
+        return { data: existing!, replayed: true };
       }
       throw error;
     }

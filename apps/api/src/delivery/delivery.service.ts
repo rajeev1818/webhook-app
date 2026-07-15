@@ -1,7 +1,9 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { DelayedError, Job } from 'bullmq';
+import { randomUUID } from 'crypto';
 import axios from 'axios';
 import { Endpoint, Event } from 'generated/prisma/client.js';
+import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { DeliveryJob } from '../types.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
@@ -16,6 +18,8 @@ const RATE_LIMIT_DELAY_MS = 1000;
 @Processor('delivery')
 export class DeliveryService extends WorkerHost {
   constructor(
+    @InjectPinoLogger(DeliveryService.name)
+    private readonly logger: PinoLogger,
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
   ) {
@@ -25,6 +29,7 @@ export class DeliveryService extends WorkerHost {
   async process(job: Job<DeliveryJob>, token?: string): Promise<void> {
     const { endpointId, eventId } = job.data;
     const jobAttempts = job.attemptsMade + 1;
+    const traceId = randomUUID();
 
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
@@ -35,11 +40,17 @@ export class DeliveryService extends WorkerHost {
 
     // Non-retryable: the event/endpoint is gone or the endpoint was disabled.
     if (!event || !endpoint) {
-      console.log(`Event or endpoint not found for job ${job.id}`);
+      this.logger.warn(
+        { traceId, eventId, endpointId, jobId: job.id },
+        'Event or endpoint not found — dropping job',
+      );
       return;
     }
     if (!endpoint.enabled) {
-      console.log(`Endpoint ${endpointId} disabled, skipping job ${job.id}`);
+      this.logger.info(
+        { traceId, eventId, endpointId },
+        'Endpoint disabled — skipping job',
+      );
       return;
     }
 
@@ -52,12 +63,16 @@ export class DeliveryService extends WorkerHost {
     if (inflight > endpoint.rateLimit) {
       // Over the cap: release the slot we just claimed, defer the job
       await this.redisService.client.decr(inflightKey);
+      this.logger.info(
+        { traceId, eventId, endpointId, inflight },
+        'Rate limit exceeded — delaying job',
+      );
       await job.moveToDelayed(Date.now() + RATE_LIMIT_DELAY_MS, token);
       throw new DelayedError();
     }
 
     try {
-      await this.deliver(event, endpoint, jobAttempts);
+      await this.deliver(event, endpoint, jobAttempts, traceId);
     } finally {
       // Always release the slot — success, failure, or retryable throw.
       await this.redisService.client.decr(inflightKey);
@@ -68,9 +83,13 @@ export class DeliveryService extends WorkerHost {
     event: Event,
     endpoint: Endpoint,
     jobAttempts: number,
+    traceId: string,
   ): Promise<void> {
     const { id: eventId } = event;
     const { id: endpointId } = endpoint;
+    const ctx = { traceId, eventId, endpointId, attempt: jobAttempts };
+
+    this.logger.info(ctx, 'Delivering event to endpoint');
 
     const attempt = await this.prisma.deliveryAttempt.create({
       data: {
@@ -119,6 +138,10 @@ export class DeliveryService extends WorkerHost {
             durationMs,
           },
         });
+        this.logger.info(
+          { ...ctx, statusCode: status, durationMs },
+          'Delivery succeeded',
+        );
         return;
       }
 
@@ -134,11 +157,14 @@ export class DeliveryService extends WorkerHost {
             errorMessage: `Non-retryable HTTP ${status}`,
           },
         });
+        this.logger.warn(
+          { ...ctx, statusCode: status, durationMs },
+          'Delivery failed — non-retryable',
+        );
         return;
       }
 
-      // 5xx, 408, 429 → retryable. Persist RETRYING, then throw so BullMQ
-
+      // 5xx, 408, 429 → retryable. Persist RETRYING, then throw so BullMQ retries.
       await this.prisma.deliveryAttempt.update({
         where: { id: attempt.id },
         data: {
@@ -149,6 +175,10 @@ export class DeliveryService extends WorkerHost {
           errorMessage: `Retryable HTTP ${status}`,
         },
       });
+      this.logger.warn(
+        { ...ctx, statusCode: status, durationMs },
+        'Delivery failed — will retry',
+      );
       throw new Error(`Delivery failed with retryable status ${status}`);
     } catch (error) {
       // Re-throw the RETRYING error raised in the HTTP-status branch above;
@@ -168,6 +198,10 @@ export class DeliveryService extends WorkerHost {
         where: { id: attempt.id },
         data: { status: 'RETRYING', durationMs, errorMessage },
       });
+      this.logger.warn(
+        { ...ctx, durationMs, errorMessage },
+        'Delivery failed — network error, will retry',
+      );
       throw error;
     }
   }
@@ -194,5 +228,10 @@ export class DeliveryService extends WorkerHost {
       where: { id: terminal.id },
       data: { status: 'DEAD_LETTERED' },
     });
+
+    this.logger.error(
+      { eventId, endpointId, attemptId: terminal.id },
+      'All retries exhausted — delivery dead-lettered',
+    );
   }
 }

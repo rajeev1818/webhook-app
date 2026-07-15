@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
+  Query,
   Res,
   UseGuards,
 } from '@nestjs/common';
@@ -16,16 +18,31 @@ import { EventsService } from './events.service.js';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { createEventSchema } from './dto/create-event.dto.js';
 import type { CreateEventDTO } from './dto/create-event.dto.js';
+import { listEventsSchema } from './dto/list-events.dto.js';
+import type { ListEventsDTO } from './dto/list-events.dto.js';
 import { RateLimitGuard } from '../auth/guards/redis-ratelimit-guard.js';
 
 @Controller('events')
+@UseGuards(ApiKeyGuard, RateLimitGuard)
 export class EventsController {
   constructor(private readonly eventService: EventsService) {}
 
+  @Get()
+  listEvents(
+    @Query(new ZodValidationPipe(listEventsSchema)) query: ListEventsDTO,
+    @CurrentProject() project: { id: string },
+  ) {
+    return this.eventService.listEvents(project.id, query);
+  }
+
+  @Get(':id')
+  getEvent(@Param('id') id: string, @CurrentProject() project: { id: string }) {
+    return this.eventService.getEvent(project.id, id);
+  }
+
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
-  @UseGuards(ApiKeyGuard, RateLimitGuard)
-  async createEvents(
+  async createEvent(
     @Body(new ZodValidationPipe(createEventSchema)) body: CreateEventDTO,
     @CurrentProject() project: { id: string },
     @Headers('idempotency-key') idempotencyKeyHeader: string | undefined,
@@ -45,13 +62,12 @@ export class EventsController {
     return data;
   }
 
-  @Post('attempts/:id/retry')
+  @Post(':id/replay')
   @HttpCode(HttpStatus.ACCEPTED)
-  @UseGuards(ApiKeyGuard, RateLimitGuard)
-  retryAttempt(
+  replayEvent(
     @Param('id') id: string,
     @CurrentProject() project: { id: string },
   ) {
-    return this.eventService.retryAttempt(project.id, id);
+    return this.eventService.replayEvent(project.id, id);
   }
 }

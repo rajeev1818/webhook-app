@@ -2,6 +2,17 @@ import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { randomUUID } from 'crypto';
 import { LoggerModule } from 'nestjs-pino';
+function redisConnectionOptions() {
+  const url = process.env.REDIS_URL;
+  if (!url) return { host: 'localhost', port: 6379 };
+  const { hostname, port, password, protocol } = new URL(url);
+  return {
+    host: hostname,
+    port: Number(port) || 6379,
+    ...(password && { password: decodeURIComponent(password) }),
+    ...(protocol === 'rediss:' && { tls: {} }),
+  };
+}
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -51,10 +62,7 @@ import { EndpointsModule } from './endpoints/endpoints.module.js';
     RedisModule,
     EndpointsModule,
     BullModule.forRoot({
-      connection: {
-        host: 'localhost',
-        port: 6379,
-      },
+      connection: redisConnectionOptions(),
     }),
   ],
   controllers: [AppController],

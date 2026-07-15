@@ -1,4 +1,13 @@
-import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiKeysService } from './api-keys.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
@@ -7,6 +16,14 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 @UseGuards(JwtAuthGuard)
 export class ApiKeysController {
   constructor(private readonly apiKeysService: ApiKeysService) {}
+
+  @Get()
+  listApiKeys(
+    @Query('projectId') projectId: string,
+    @CurrentUser() user: { userId: string; orgId: string },
+  ) {
+    return this.apiKeysService.listApiKeys(projectId, user.orgId);
+  }
 
   @Post()
   create(
@@ -18,5 +35,13 @@ export class ApiKeysController {
       body.name,
       user.orgId,
     );
+  }
+
+  @Delete(':id')
+  revokeApiKey(
+    @Param('id') id: string,
+    @CurrentUser() user: { userId: string; orgId: string },
+  ) {
+    return this.apiKeysService.revokeApiKey(id, user.orgId);
   }
 }

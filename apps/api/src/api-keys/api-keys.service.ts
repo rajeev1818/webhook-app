@@ -41,4 +41,37 @@ export class ApiKeysService {
       key: raw,
     };
   }
+
+  async listApiKeys(projectId: string, orgId: string) {
+    const project = await this.prisma.project.findFirst({
+      where: { id: projectId, orgId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+    return this.prisma.apiKey.findMany({
+      where: { projectId, revokedAt: null },
+      select: {
+        id: true,
+        name: true,
+        keyPrefix: true,
+        createdAt: true,
+        lastUsedAt: true,
+      },
+    });
+  }
+
+  async revokeApiKey(keyId: string, orgId: string) {
+    const apiKey = await this.prisma.apiKey.findFirst({
+      where: { id: keyId },
+      include: { project: { select: { orgId: true } } },
+    });
+    if (!apiKey || apiKey.project.orgId !== orgId) {
+      throw new NotFoundException('API key not found');
+    }
+    return this.prisma.apiKey.update({
+      where: { id: keyId },
+      data: { revokedAt: new Date() },
+    });
+  }
 }

@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { randomUUID } from 'crypto';
+import { LoggerModule } from 'nestjs-pino';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -9,9 +12,36 @@ import { EventsModule } from './events/events.module.js';
 import { BullModule } from '@nestjs/bullmq';
 import { DeliveryModule } from './delivery/delivery.module.js';
 import { RedisModule } from './redis/redis.module.js';
+import { LoggingInterceptor } from './logger/logging.interceptor.js';
+import { EndpointsModule } from './endpoints/endpoints.module.js';
 
 @Module({
   imports: [
+    LoggerModule.forRoot({
+      pinoHttp: {
+        level: process.env.LOG_LEVEL ?? 'info',
+        transport:
+          process.env.NODE_ENV !== 'production'
+            ? { target: 'pino-pretty', options: { singleLine: true } }
+            : undefined,
+        genReqId: (req, res) => {
+          const existing = req.headers['x-request-id'];
+          if (typeof existing === 'string') return existing;
+          const id = randomUUID();
+          res.setHeader('x-request-id', id);
+          return id;
+        },
+        serializers: {
+          req: (req) => ({
+            id: req.id,
+            method: req.method,
+            url: req.url,
+          }),
+          res: (res) => ({ statusCode: res.statusCode }),
+        },
+        redact: ['req.headers.authorization'],
+      },
+    }),
     PrismaModule,
     AuthModule,
     ApiKeysModule,
@@ -19,6 +49,7 @@ import { RedisModule } from './redis/redis.module.js';
     EventsModule,
     DeliveryModule,
     RedisModule,
+    EndpointsModule,
     BullModule.forRoot({
       connection: {
         host: 'localhost',
@@ -27,6 +58,9 @@ import { RedisModule } from './redis/redis.module.js';
     }),
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    { provide: APP_INTERCEPTOR, useClass: LoggingInterceptor },
+  ],
 })
 export class AppModule {}
